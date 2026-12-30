@@ -1,0 +1,78 @@
+/** @OnlyCurrentDoc */
+function setup() {
+  const book = SpreadsheetApp.getActive();
+  let m = book.getSheetByName('Message');
+  if (!m) {
+    m = book.insertSheet('Message');
+    m.getRange('A1:B4').setValues([['Email settings','Enter your message below'],['Subject',''],['Body',''],['Auto-send',false]]);
+    m.getRange('B4').insertCheckboxes();
+    m.getRange('B2:B3').setBackground('#fff5cf').setWrap(true).setVerticalAlignment('top');
+    m.setColumnWidth(1,150);
+    m.setColumnWidth(2,520);
+    m.setRowHeight(3,220);/Users/ravitdhanpal/Documents/Codex/EmailAutomation.txt
+    m.getRange('B5').setValue('Checking B4 sends all pending and future addresses.').setWrap(true);
+  }
+  let r = book.getSheetByName('Recipients');
+  if (!r) {
+    r = book.insertSheet('Recipients');
+    r.getRange('A1:D1').setValues([['Email','Status','Sent at','Processed address']]);
+    r.setColumnWidths(1,4,235);
+    r.getRange('C2:C').setNumberFormat('yyyy-mm-dd hh:mm:ss');
+    r.getRange('A2:A').setBackground('#fff5cf');
+  }
+  for (const s of [m,r]) {
+    s.setFrozenRows(1);
+    s.getRange(1,1,1,s.getLastColumn()).setBackground('#14534e').setFontColor('white').setFontWeight('bold');
+  }
+  book.setActiveSheet(m);
+  if (!ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'sendPending')) {
+    ScriptApp.newTrigger('sendPending').timeBased().everyMinutes(1).create();
+  }
+}
+
+function sendPending() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) return;
+  try {
+    const book = SpreadsheetApp.getActive();
+    const m = book.getSheetByName('Message');
+    const r = book.getSheetByName('Recipients');
+    if (!m || !r || !m.getRange('B4').isChecked() || r.getLastRow()<2) return;
+    const [[subject],[body]] = m.getRange('B2:B3').getDisplayValues();
+    if (!subject.trim() || !body.trim()) return;
+    const rows = r.getRange(2,1,r.getLastRow()-1,4).getDisplayValues();
+    const seen = new Set(rows.map(row => row[3].trim().toLowerCase()).filter(Boolean));
+    let left = Math.min(30, MailApp.getRemainingDailyQuota());
+    for (let i=0; i<rows.length && left>0; i++) {
+      const [email,status,date,processed] = rows[i];
+      const to = email.trim();
+      if (!to || status || date || processed) continue;
+      const key = to.toLowerCase();
+      const result = r.getRange(i+2,2,1,3);
+      if (!/^[a-z0-9_+%-][a-z0-9._+%-]*@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(to)) {
+        result.setValues([['Invalid address','','']]);
+        continue;
+      }
+      if (seen.has(key)) {
+        result.setValues([['Duplicate','','']]);
+        continue;
+      }
+      if (!m.getRange('B4').isChecked()) break;
+      if (r.getRange(i+2,1).getDisplayValue().trim() !== to) continue;
+      result.setValues([['Sending','',''+to]]);
+      SpreadsheetApp.flush();
+      seen.add(key);
+      left--;
+      try {
+        MailApp.sendEmail(to,subject,body);
+        result.setValues([['Sent',new Date(),to]]);
+      } catch (error) {
+        result.setValues([['Check before retrying','',to]]);
+        console.error(error);
+      }
+      SpreadsheetApp.flush();
+    }
+  } finally {
+    lock.releaseLock();
+  }
+}
